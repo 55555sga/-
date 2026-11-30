@@ -343,6 +343,21 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
             # ===== 新增字段结束 =====
         }
     }
+    # ===== 整行字段（新增）：每行整句由代码带颜色发出，模板里一行只放一个占位符 =====
+    # 纯文字分隔线，不用 emoji，避免部分手机显示不出来
+    greet = random.choice(GREETINGS)
+    note_line = note_ch if note_ch else note_en
+    line_fields = {
+        "line_greet": {"value": greet, "color": "#66BB6A"},                      # 草绿
+        "line_date": {"value": "{} {}".format(today, week), "color": "#7367F0"},  # 紫
+        "line_weather": {"value": "━━ {} · {} ━━".format(region_name, weather["weather"]), "color": weather_color(weather["weather"])},
+        "line_temp": {"value": "气温 {} ~ {}｜现在 {}".format(low_temp or "-", high_temp or "-", weather["temp"]), "color": "#FB8C00"},
+        "line_wind": {"value": "{} {}｜湿度 {}".format(weather["wind_dir"], weather.get("wind_power", "-"), weather.get("humidity", "-")), "color": "#78909C"},
+        "line_dress": {"value": "穿衣：{}".format(dress_advice(low_temp, high_temp) or "按需穿搭"), "color": "#8D6E63"},
+        "line_love": {"value": "━━ 恋爱第 {} 天 ━━".format(love_days), "color": "#FF5C8A"},  # 恋爱粉
+        "line_note": {"value": "寄语：{}".format(note_line) if note_line else "", "color": "#FFA726"},  # 橙金
+    }
+    data["data"].update(line_fields)
     for key, value in birthdays.items():
         # 获取距离下次生日的时间
         birth_day = get_birthday(value["birthday"], year, today)
@@ -352,6 +367,12 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
             birthday_data = "距离{}的生日还有{}天".format(value["name"], birth_day)
         # 将生日数据插入data
         data["data"][key] = {"value": birthday_data, "color": PALETTE["birthday"]}
+        # 整行字段：生日整句带色
+        idx = list(birthdays.keys()).index(key) + 1
+        data["data"]["line_birth{}".format(idx)] = {
+            "value": "━━ {} ━━".format(birthday_data),
+            "color": "#FF8AAB"  # 樱花粉
+        }
     headers = {
         'Content-Type': 'application/json',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
