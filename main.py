@@ -53,6 +53,63 @@ def get_color():
     return random.choice(color_list)
 
 
+# ===== 固定配色（新增）：语义化颜色，替代随机色，让消息样式精致统一 =====
+PALETTE = {
+    "date": "#7367F0",       # 紫罗兰
+    "region": "#00B8D4",     # 青
+    "wind_dir": "#78909C",   # 灰蓝
+    "wind_power": "#78909C",
+    "humidity": "#26A69A",   # 青绿
+    "dress": "#8D6E63",      # 暖棕
+    "greeting": "#66BB6A",   # 草绿
+    "love_day": "#FF5C8A",   # 恋爱粉
+    "birthday": "#FF8AAB",   # 生日粉
+    "note_en": "#95A5A6",    # 灰
+    "note_ch": "#FFA726",    # 橙金
+    "low_temp": "#42A5F5",   # 冷蓝
+    "high_temp": "#FF7043",  # 暖橙红
+}
+
+
+def weather_color(text):
+    """按天气现象配色：雨蓝、雪浅蓝、雷紫、雾灰、晴橙、其余蓝紫。"""
+    text = str(text)
+    if "雨" in text:
+        return "#42A5F5"
+    if "雪" in text:
+        return "#90CAF9"
+    if "雷" in text:
+        return "#7E57C2"
+    if "雾" in text or "霾" in text:
+        return "#90A4AE"
+    if "晴" in text:
+        return "#FFA000"
+    return "#5C6BC0"
+
+
+def weather_emoji(text):
+    """按天气现象挑 emoji，拼在天气文字后面。"""
+    text = str(text)
+    for keyword, emoji in [("雷", "⛈"), ("雪", "❄️"), ("雨", "🌧"),
+                           ("雾", "🌫"), ("霾", "😷"), ("阴", "☁️"),
+                           ("云", "⛅"), ("晴", "☀️")]:
+        if keyword in text:
+            return emoji
+    return "🌤"
+
+
+def temp_color(text):
+    """按温度配色：>=30 炽红、<=5 冰蓝、其余暖橙。"""
+    t = cnum(text)
+    if t is None:
+        return "#FF7043"
+    if t >= 30:
+        return "#E53935"
+    if t <= 5:
+        return "#1E88E5"
+    return "#FB8C00"
+
+
 def get_access_token():
     # appId
     app_id = config["app_id"]
@@ -144,14 +201,6 @@ def dress_advice(low, high):
     return "温度舒适，穿你喜欢的就好🌸"
 
 
-def lunar_text(today):
-    # 新增：公历转农历文案，失败返回空，不影响推送（注意 chinese 是方法，必须调用）
-    try:
-        return ZhDate.from_datetime(datetime(today.year, today.month, today.day)).chinese()
-    except Exception:
-        return ""
-
-
 def get_birthday(birthday, year, today):
     birthday_year = birthday.split("-")[0]
     # 判断是否为农历生日
@@ -236,64 +285,60 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
         "data": {
             "date": {
                 "value": "{} {}".format(today, week),
-                "color": get_color()
+                "color": PALETTE["date"]
             },
             "region": {
                 "value": region_name,
-                "color": get_color()
+                "color": PALETTE["region"]
             },
             "weather": {
-                "value": weather["weather"],
-                "color": get_color()
+                "value": "{} {}".format(weather["weather"], weather_emoji(weather["weather"])),
+                "color": weather_color(weather["weather"])
             },
             "temp": {
                 "value": weather["temp"],
-                "color": get_color()
+                "color": temp_color(weather["temp"])
             },
             "wind_dir": {
                 "value": weather["wind_dir"],
-                "color": get_color()
+                "color": PALETTE["wind_dir"]
             },
             "love_day": {
                 "value": love_days,
-                "color": get_color()
+                "color": PALETTE["love_day"]
             },
             "note_en": {
                 "value": note_en,
-                "color": get_color()
+                "color": PALETTE["note_en"]
             },
             "note_ch": {
                 "value": note_ch,
-                "color": get_color()
+                "color": PALETTE["note_ch"]
             },
             # ===== 以下字段为新增，老模板不写这些占位符就自动忽略，完全不影响现有推送 =====
             "greeting": {
                 "value": random.choice(GREETINGS),
-                "color": get_color()
-            },
-            "lunar": {
-                "value": lunar_text(today) or "-",
-                "color": get_color()
+                "color": PALETTE["greeting"]
             },
             "low_temp": {
                 "value": low_temp or "-",
-                "color": get_color()
+                "color": PALETTE["low_temp"]
             },
             "high_temp": {
                 "value": high_temp or "-",
-                "color": get_color()
+                "color": PALETTE["high_temp"]
             },
             "humidity": {
                 "value": weather.get("humidity", "-"),
-                "color": get_color()
+                "color": PALETTE["humidity"]
             },
             "wind_power": {
                 "value": weather.get("wind_power", "-"),
-                "color": get_color()
+                "color": PALETTE["wind_power"]
             },
             "dress": {
                 "value": dress_advice(low_temp, high_temp) or "-",
-                "color": get_color()
+                "color": PALETTE["dress"]
             }
             # ===== 新增字段结束 =====
         }
@@ -306,7 +351,7 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
         else:
             birthday_data = "距离{}的生日还有{}天".format(value["name"], birth_day)
         # 将生日数据插入data
-        data["data"][key] = {"value": birthday_data, "color": get_color()}
+        data["data"][key] = {"value": birthday_data, "color": PALETTE["birthday"]}
     headers = {
         'Content-Type': 'application/json',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
