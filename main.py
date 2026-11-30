@@ -288,23 +288,23 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
                 "color": PALETTE["date"]
             },
             "region": {
-                "value": region_name,
+                "value": "━━ {} ━━".format(region_name),
                 "color": PALETTE["region"]
             },
             "weather": {
-                "value": "{} {}".format(weather["weather"], weather_emoji(weather["weather"])),
+                "value": "{} · 气温 {}~{}".format(weather["weather"], low_temp or "-", high_temp or "-"),
                 "color": weather_color(weather["weather"])
             },
             "temp": {
-                "value": weather["temp"],
+                "value": "现在 {}".format(weather["temp"]),
                 "color": temp_color(weather["temp"])
             },
             "wind_dir": {
-                "value": weather["wind_dir"],
+                "value": "{} {} · 湿度 {}".format(weather["wind_dir"], weather.get("wind_power", "-"), weather.get("humidity", "-")),
                 "color": PALETTE["wind_dir"]
             },
             "love_day": {
-                "value": love_days,
+                "value": "━━ 恋爱第 {} 天 ━━".format(love_days),
                 "color": PALETTE["love_day"]
             },
             "note_en": {
@@ -312,7 +312,7 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
                 "color": PALETTE["note_en"]
             },
             "note_ch": {
-                "value": note_ch,
+                "value": ("寄语：" + note_ch) if note_ch else (("寄语：" + note_en) if note_en else ""),
                 "color": PALETTE["note_ch"]
             },
             # ===== 以下字段为新增，老模板不写这些占位符就自动忽略，完全不影响现有推送 =====
@@ -365,14 +365,8 @@ def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
             birthday_data = "今天{}生日哦，祝{}生日快乐！".format(value["name"], value["name"])
         else:
             birthday_data = "距离{}的生日还有{}天".format(value["name"], birth_day)
-        # 将生日数据插入data
-        data["data"][key] = {"value": birthday_data, "color": PALETTE["birthday"]}
-        # 整行字段：生日整句带色
-        idx = list(birthdays.keys()).index(key) + 1
-        data["data"]["line_birth{}".format(idx)] = {
-            "value": "━━ {} ━━".format(birthday_data),
-            "color": "#FF8AAB"  # 樱花粉
-        }
+        # 将生日数据插入data（整行带分隔线+带色）
+        data["data"][key] = {"value": "━━ {} ━━".format(birthday_data), "color": PALETTE["birthday"]}
     headers = {
         'Content-Type': 'application/json',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
