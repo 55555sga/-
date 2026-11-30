@@ -5,7 +5,7 @@
 # 公众号appSecret
 "app_secret": "8e3f1da3d5dfa8fcbfa174754c1ec983",
 # 模板消息id
-"template_id": "TYHIVSNr4rarIablDhcGkpKkw8bhtr9kiawU1vsKGG4",
+"template_id": "pL9tI8XWSoQRuFWWTE2fgw5kIWtxcfm8o6Lt7xkAtIQ",
 # 接收公众号消息的微信号，如果有多个，需要在[]里用英文逗号间隔，例如["wx1", "wx2"]
 "user": 
 ["okt5j3OCOkXG9Z7MV_x4KbkSibck","okt5j3DcoHS4_E17DHoo-XpBAy3Q"],
