@@ -1,44 +1,14 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-daily_reminder 多人版 —— 微信测试号模板消息定时推送
-
-在 2022 年爆火的 daily_reminder（limoest）基础上改造：
-  1. 多人独立配置：每人自己的称呼 / 城市 / 恋爱纪念日 / 生日倒计时
-  2. 每人随机不同的早安问候语 + 鼓励语
-  3. 天气源：默认高德地图 API（免费、中国区县级城市精准、返回中文），
-     可切换 Open-Meteo（weather_provider 设为 "open-meteo"，无需 Key，但区县名匹配不稳）
-     或和风天气（"qweather"，需 key + API Host）
-  4. 信息加料：农历日期、今日最高/最低温、湿度、风力等级、按温度的穿衣建议
-  5. 去掉 os.system("pause") 和 eval()，兼容 GitHub Actions（Linux）环境
-  6. 敏感信息（appId/appSecret/key）优先从环境变量读取，避免明文入库
-
-模板数据字段（发给微信的数据，模板里写多少就显示多少，多余的自动忽略）：
-  date week lunar region weather temp low_temp high_temp
-  wind_dir wind_power humidity dress
-  name greeting love_day birthday1 birthday2 note_en note_ch
-
-用法：
-  本地测试：把 config.example.json 复制为 config.json 填好，然后 python main.py
-  GitHub Actions：Secrets 配置 WECHAT_APP_ID / WECHAT_APP_SECRET / AMAP_KEY
-"""
-import json
-import os
 import random
+from time import localtime
+from requests import get, post
+from datetime import datetime, date
+from zhdate import ZhDate
 import sys
-from datetime import date, datetime
+import os
 
-import requests
 
-try:
-    from zhdate import ZhDate  # 农历换算用，未装则农历相关字段显示 -
-except ImportError:
-    ZhDate = None
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
-
-# 早安问候语池：每人每天随机取一条（配合模板里的 {{name.DATA}} 和 {{greeting.DATA}}）
+# ===== 以下两个语料池为新增内容，不影响原有逻辑 =====
+# 早安问候语池：配合模板里的 {{greeting.DATA}}，每人每天随机取一条
 GREETINGS = [
     "新的一天也要元气满满哦",
     "记得吃早餐呀",
@@ -52,7 +22,7 @@ GREETINGS = [
     "拉开窗帘，让阳光进来",
 ]
 
-# 鼓励语池：每人每天随机取一条，填进模板的 {{note_ch.DATA}}
+# 鼓励语池：词霸金句取不到时的兜底，也可作为 {{note_ch.DATA}} 的备选
 ENCOURAGEMENTS = [
     "你比你想象中更有力量",
     "别怕慢，就怕站，往前挪一步也算数",
@@ -73,61 +43,88 @@ ENCOURAGEMENTS = [
     "今天也要对自己好一点",
     "把自己活成一束光，谁靠近你谁就取暖",
 ]
-
-# WMO 标准天气码 -> 中文（Open-Meteo 用）
-WMO_MAP = {
-    0: "晴", 1: "基本晴", 2: "局部多云", 3: "阴",
-    45: "雾", 48: "雾凇",
-    51: "毛毛雨", 53: "毛毛雨", 55: "毛毛雨",
-    56: "冻毛毛雨", 57: "冻毛毛雨",
-    61: "小雨", 63: "中雨", 65: "大雨",
-    66: "冻雨", 67: "冻雨",
-    71: "小雪", 73: "中雪", 75: "大雪", 77: "霰",
-    80: "小阵雨", 81: "阵雨", 82: "强阵雨",
-    85: "小阵雪", 86: "阵雪",
-    95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "雷阵雨伴冰雹",
-}
-
-# 蒲福风级上限（km/h），Open-Meteo 风速转风力等级用
-BEAUFORT = [1, 5, 11, 19, 28, 38, 49, 61, 74, 88, 102, 117]
-
-WEEK = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+# ===== 新增内容结束 =====
 
 
-def load_config():
-    if not os.path.exists(CONFIG_FILE):
-        print("[ERROR] 找不到 config.json，请复制 config.example.json 为 config.json 并填写")
+def get_color():
+    # 获取随机颜色
+    get_colors = lambda n: list(map(lambda i: "#" + "%06x" % random.randint(0, 0xFFFFFF), range(n)))
+    color_list = get_colors(100)
+    return random.choice(color_list)
+
+
+def get_access_token():
+    # appId
+    app_id = config["app_id"]
+    # appSecret
+    app_secret = config["app_secret"]
+    post_url = ("https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid={}&secret={}"
+                .format(app_id, app_secret))
+    try:
+        access_token = get(post_url).json()['access_token']
+    except KeyError:
+        print("获取access_token失败，请检查app_id和app_secret是否正确")
+        os.system("pause")
         sys.exit(1)
-    with open(CONFIG_FILE, encoding="utf-8") as f:
-        cfg = json.load(f)
-    if not cfg.get("users"):
-        print("[ERROR] config.json 里 users 为空，至少要有一个接收人")
-        sys.exit(1)
-    return cfg
+    # print(access_token)
+    return access_token
 
 
-def get_access_token(app_id, app_secret):
-    r = requests.get(
-        "https://api.weixin.qq.com/cgi-bin/token",
-        params={"grant_type": "client_credential", "appid": app_id, "secret": app_secret},
-        timeout=15,
-    ).json()
-    if "access_token" not in r:
-        print("[ERROR] 获取 access_token 失败，请检查 app_id / app_secret:", r)
+def get_weather(region):
+    # 和风天气：实况（含湿度/风力），原逻辑不动，只多取两个字段
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                      'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.0.0 Safari/537.36'
+    }
+    key = config["weather_key"]
+    region_url = "https://geoapi.qweather.com/v2/city/lookup?location={}&key={}".format(region, key)
+    response = get(region_url, headers=headers).json()
+    if response["code"] == "404":
+        print("推送消息失败，请检查地区名是否有误！")
+        os.system("pause")
         sys.exit(1)
-    return r["access_token"]
+    elif response["code"] == "401":
+        print("推送消息失败，请检查和风天气key是否正确！")
+        os.system("pause")
+        sys.exit(1)
+    else:
+        # 获取地区的location--id
+        location_id = response["location"][0]["id"]
+    weather_url = "https://devapi.qweather.com/v7/weather/now?location={}&key={}".format(location_id, key)
+    response = get(weather_url, headers=headers).json()
+    now = response["now"]
+    return {
+        "weather": now["text"],
+        "temp": now["temp"] + u"\N{DEGREE SIGN}" + "C",
+        "wind_dir": now.get("windDir", "-"),
+        "humidity": "{}%".format(now.get("humidity", "-")),
+        "wind_power": "{}级".format(now.get("windScale", "-")),
+        "location_id": location_id,
+    }
+
+
+def get_today_range(location_id):
+    # 新增：和风天气 3 天预报接口取今日最高/最低温，失败不影响推送（返回空）
+    try:
+        key = config["weather_key"]
+        url = "https://devapi.qweather.com/v7/weather/3d?location={}&key={}".format(location_id, key)
+        r = get(url).json()
+        cast = r["daily"][0]
+        return cast.get("nighttemp", "") + u"\N{DEGREE SIGN}C", cast.get("daytemp", "") + u"\N{DEGREE SIGN}C"
+    except Exception:
+        return "", ""
 
 
 def cnum(text):
-    """从 '18°C' / '18' 之类的字符串里取数字，取不到返回 None。"""
+    # 新增：从 "18°C" 里取数字，取不到返回 None
     try:
-        return float(str(text).replace("°C", "").strip())
+        return float(str(text).replace(u"\N{DEGREE SIGN}C", "").replace("°C", "").strip())
     except (TypeError, ValueError):
         return None
 
 
 def dress_advice(low, high):
-    """按今日最低/最高温给一句穿衣建议。"""
+    # 新增：按今日最低/最高温给穿衣建议
     lo, hi = cnum(low), cnum(high)
     if hi is None and lo is None:
         return ""
@@ -147,325 +144,216 @@ def dress_advice(low, high):
 
 
 def lunar_text(today):
-    """公历转农历文案，如 '十一月十二'；zhdate 不可用或失败时返回空。"""
-    if ZhDate is None:
-        return ""
+    # 新增：公历转农历文案，失败返回空，不影响推送
     try:
         return ZhDate.from_datetime(datetime(today.year, today.month, today.day)).chinese
     except Exception:
         return ""
 
 
-def wind_dir_cn(deg):
-    """风向角度转中文方位（八方位）。"""
-    try:
-        idx = int((float(deg) + 22.5) // 45) % 8
-    except (TypeError, ValueError):
-        return "-"
-    return ["北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风"][idx]
-
-
-def beaufort(kmh):
-    """风速 km/h 转风力等级。"""
-    try:
-        v = float(kmh)
-    except (TypeError, ValueError):
-        return "-"
-    for i, upper in enumerate(BEAUFORT, start=1):
-        if v < upper:
-            return str(i)
-    return "12"
-
-
-def get_weather_amap(city, key):
-    """高德地图 API（默认）：免费 key，区县级精准，返回中文。
-    地理编码转 adcode，实况（extensions=base）+ 今日预报（extensions=all）。"""
-    if not key:
-        print("[ERROR] 高德天气需要 key（环境变量 AMAP_KEY 或 config 的 amap_key），"
-              "免费注册：https://lbs.amap.com/ （创建应用-添加 Key-选 Web服务）")
-        return None
-    try:
-        geo = requests.get(
-            "https://restapi.amap.com/v3/geocode/geo",
-            params={"address": city, "key": key},
-            timeout=15,
-        ).json()
-        geocodes = geo.get("geocodes")
-        if geo.get("status") != "1" or not geocodes:
-            print("[ERROR] 高德地理编码失败 {}: {}".format(city, geo.get("info")))
-            return None
-        adcode = geocodes[0]["adcode"]
-    except Exception as e:
-        print("[ERROR] 高德地理编码请求异常:", e)
-        return None
-    result = {"region": city}
-    live = {}
-    try:
-        live = requests.get(
-            "https://restapi.amap.com/v3/weather/weatherInfo",
-            params={"city": adcode, "key": key, "extensions": "base"},
-            timeout=15,
-        ).json()
-        if live.get("status") == "1" and live.get("lives"):
-            now = live["lives"][0]
-            wind = now.get("winddirection", "-")
-            result.update({
-                "weather": now.get("weather", "未知"),
-                "temp": "{}\N{DEGREE SIGN}C".format(now.get("temperature", "-")),
-                "wind_dir": (wind + "风") if wind and wind != "-" else "-",
-                "wind_power": "{}".format(now.get("windpower", "-")),
-                "humidity": "{}%".format(now.get("humidity", "-")),
-            })
-        fc = requests.get(
-            "https://restapi.amap.com/v3/weather/weatherInfo",
-            params={"city": adcode, "key": key, "extensions": "all"},
-            timeout=15,
-        ).json()
-        if fc.get("status") == "1" and fc.get("forecasts"):
-            today_fc = fc["forecasts"][0]["casts"][0]
-            result["high"] = "{}\N{DEGREE SIGN}C".format(today_fc.get("daytemp", "-"))
-            result["low"] = "{}\N{DEGREE SIGN}C".format(today_fc.get("nighttemp", "-"))
-    except Exception as e:
-        print("[ERROR] 高德天气请求异常:", e)
-        return None
-    if "weather" not in result:
-        print("[ERROR] 高德天气查询失败 {}: {}".format(city, live.get("info")))
-        return None
-    return result
-
-
-def get_weather_open_meteo(city):
-    """Open-Meteo（备选）：无需注册无需 Key。免费地理编码接口转经纬度。"""
-    try:
-        geo = requests.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": city, "count": 1, "language": "zh", "format": "json"},
-            timeout=15,
-        ).json()
-        results = geo.get("results")
-        if not results:
-            print("[ERROR] Open-Meteo 找不到城市「{}」，建议改用高德源".format(city))
-            return None
-        lat, lon = results[0]["latitude"], results[0]["longitude"]
-    except Exception as e:
-        print("[ERROR] 城市查询请求异常:", e)
-        return None
-    try:
-        r = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": lat,
-                "longitude": lon,
-                "current": "temperature_2m,relative_humidity_2m,weather_code,wind_direction_10m,wind_speed_10m",
-                "daily": "temperature_2m_max,temperature_2m_min",
-                "timezone": "Asia/Shanghai",
-            },
-            timeout=15,
-        ).json()
-        cur, daily = r.get("current"), r.get("daily")
-    except Exception as e:
-        print("[ERROR] 天气查询请求异常:", e)
-        return None
-    if not cur:
-        print("[ERROR] 天气查询失败 {}:".format(city), r)
-        return None
-    result = {
-        "region": city,
-        "weather": WMO_MAP.get(cur.get("weather_code"), "未知"),
-        "temp": "{:.0f}\N{DEGREE SIGN}C".format(float(cur["temperature_2m"])),
-        "wind_dir": wind_dir_cn(cur.get("wind_direction_10m")),
-        "wind_power": beaufort(cur.get("wind_speed_10m")),
-        "humidity": "{}%".format(cur.get("relative_humidity_2m", "-")),
-    }
-    if daily:
-        result["high"] = "{:.0f}\N{DEGREE SIGN}C".format(float(daily["temperature_2m_max"][0]))
-        result["low"] = "{:.0f}\N{DEGREE SIGN}C".format(float(daily["temperature_2m_min"][0]))
-    return result
-
-
-def get_weather_qweather(city, key, api_host):
-    """和风天气（备选）：新版走专用 API Host + X-QW-Api-Key 头；不填 host 则走旧版 devapi。"""
-    if not key:
-        print("[ERROR] 和风天气需要 key（环境变量 QWEATHER_KEY 或 config 的 weather_key）")
-        return None
-    headers = {"User-Agent": "daily-reminder-v2"}
-    if api_host:
-        base = api_host.rstrip("/")
-        geo_url = base + "/geo/v2/city/lookup"
-        now_url = base + "/v7/weather/now"
-        headers["X-QW-Api-Key"] = key
-        geo_params = {"location": city}
-    else:
-        geo_url = "https://geoapi.qweather.com/v2/city/lookup"
-        now_url = "https://devapi.qweather.com/v7/weather/now"
-        geo_params = {"location": city, "key": key}
-    try:
-        geo = requests.get(geo_url, params=geo_params, headers=headers, timeout=15).json()
-    except Exception as e:
-        print("[ERROR] 城市查询请求异常:", e)
-        return None
-    if geo.get("code") != "200" or not geo.get("location"):
-        print("[ERROR] 城市查询失败 {}: code={}".format(city, geo.get("code")))
-        return None
-    location_id = geo["location"][0]["id"]
-    now_params = {"location": location_id} if api_host else {"location": location_id, "key": key}
-    try:
-        now = requests.get(now_url, params=now_params, headers=headers, timeout=15).json()
-    except Exception as e:
-        print("[ERROR] 天气查询请求异常:", e)
-        return None
-    if now.get("code") != "200":
-        print("[ERROR] 天气查询失败 {}: code={}".format(city, now.get("code")))
-        return None
-    d = now["now"]
-    return {
-        "region": city,
-        "weather": d.get("text", "未知"),
-        "temp": "{}\N{DEGREE SIGN}C".format(d.get("temp", "-")),
-        "wind_dir": d.get("windDir", "-"),
-        "wind_power": "{}".format(d.get("windScale", "-")),
-        "humidity": "{}%".format(d.get("humidity", "-")),
-    }
-
-
-def next_birthday_days(birthday, today):
-    """距离下次生日的天数，当天为 0。生日前加 r 表示农历，如 r2003-10-20。"""
-    lunar = birthday.startswith("r")
-    if lunar:
-        birthday = birthday[1:]
-        if ZhDate is None:
-            raise RuntimeError("使用了农历生日，但未安装 zhdate（pip install zhdate）")
-    parts = [int(x) for x in birthday.split("-")]
-    month, day = parts[1], parts[2]
-    if lunar:
-        this_year = ZhDate(today.year, month, day).to_datetime().date()
-    else:
-        this_year = date(today.year, month, day)
-    if today == this_year:
-        return 0
-    if today > this_year:
-        this_year = (ZhDate(today.year + 1, month, day).to_datetime().date()
-                     if lunar else date(today.year + 1, month, day))
-    return (this_year - today).days
-
-
-def color():
-    return "#" + "%06x" % random.randint(0, 0xFFFFFF)
-
-
-def send_message(cfg, user, token, today, weather):
-    name = user.get("name", "朋友")
-    love_day = "-"
-    love_date = user.get("love_date") or cfg.get("love_date")
-    if love_date:
-        y, m, d = (int(x) for x in love_date.split("-"))
-        love_day = str((today - date(y, m, d)).days)
-    birthdays = user.get("birthdays", [])
-    birthday_fields = []
-    for b in birthdays[:2]:
+def get_birthday(birthday, year, today):
+    birthday_year = birthday.split("-")[0]
+    # 判断是否为农历生日
+    if birthday_year[0] == "r":
+        r_mouth = int(birthday.split("-")[1])
+        r_day = int(birthday.split("-")[2])
+        # 获取农历生日的今年对应的月和日
         try:
-            days = next_birthday_days(b["birthday"], today)
-            text = "🎂 今天{}生日哦，祝{}生日快乐！".format(b["name"], b["name"]) if days == 0 \
-                else "🎂 距离{}的生日还有{}天".format(b["name"], days)
-        except Exception as e:
-            print("[WARN] 生日计算失败({}): {}".format(b.get("name"), e))
-            text = ""
-        birthday_fields.append(text)
-    while len(birthday_fields) < 2:
-        birthday_fields.append("")
+            birthday = ZhDate(year, r_mouth, r_day).to_datetime().date()
+        except TypeError:
+            print("请检查生日的日子是否在今年存在")
+            os.system("pause")
+            sys.exit(1)
+        birthday_month = birthday.month
+        birthday_day = birthday.day
+        # 今年生日
+        year_date = date(year, birthday_month, birthday_day)
 
-    low, high = weather.get("low", "-"), weather.get("high", "-")
-    data = {
-        "date": {"value": "{} {}".format(today, WEEK[today.weekday()]), "color": color()},
-        "week": {"value": WEEK[today.weekday()], "color": color()},
-        "lunar": {"value": lunar_text(today) or "-", "color": color()},
-        "region": {"value": weather.get("region", "-"), "color": color()},
-        "weather": {"value": weather.get("weather", "-"), "color": color()},
-        "temp": {"value": weather.get("temp", "-"), "color": color()},
-        "low_temp": {"value": low, "color": color()},
-        "high_temp": {"value": high, "color": color()},
-        "wind_dir": {"value": weather.get("wind_dir", "-"), "color": color()},
-        "wind_power": {"value": weather.get("wind_power", "-"), "color": color()},
-        "humidity": {"value": weather.get("humidity", "-"), "color": color()},
-        "dress": {"value": dress_advice(low, high) or "-", "color": color()},
-        "name": {"value": name, "color": color()},
-        "greeting": {"value": random.choice(GREETINGS), "color": color()},
-        "love_day": {"value": love_day, "color": color()},
-        "birthday1": {"value": birthday_fields[0], "color": color()},
-        "birthday2": {"value": birthday_fields[1], "color": color()},
-        "note_en": {"value": user.get("note_en", cfg.get("note_en", "")), "color": color()},
-        "note_ch": {"value": user.get("note_ch", "") or random.choice(ENCOURAGEMENTS), "color": color()},
+    else:
+        # 获取国历生日的今年对应月和日
+        birthday_month = int(birthday.split("-")[1])
+        birthday_day = int(birthday.split("-")[2])
+        # 今年生日
+        year_date = date(year, birthday_month, birthday_day)
+    # 计算生日年份，如果还没过，按当年减，如果过了需要+1
+    if today > year_date:
+        if birthday_year[0] == "r":
+            # 获取农历明年生日的月和日
+            r_last_birthday = ZhDate((year + 1), r_mouth, r_day).to_datetime().date()
+            birth_date = date((year + 1), r_last_birthday.month, r_last_birthday.day)
+        else:
+            birth_date = date((year + 1), birthday_month, birthday_day)
+        birth_day = str(birth_date.__sub__(today)).split(" ")[0]
+    elif today == year_date:
+        birth_day = 0
+    else:
+        birth_date = year_date
+        birth_day = str(birth_date.__sub__(today)).split(" ")[0]
+    return birth_day
+
+
+def get_ciba():
+    url = "http://open.iciba.com/dsapi/"
+    headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                      'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.0.0 Safari/537.36'
     }
-    payload = {
-        "touser": user["openid"],
-        "template_id": cfg["template_id"],
+    r = get(url, headers=headers)
+    note_en = r.json()["content"]
+    note_ch = r.json()["note"]
+    return note_ch, note_en
+
+
+def send_message(to_user, access_token, region_name, weather, note_ch, note_en):
+    url = "https://api.weixin.qq.com/cgi-bin/message/template/send?access_token={}".format(access_token)
+    week_list = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
+    year = localtime().tm_year
+    month = localtime().tm_mon
+    day = localtime().tm_mday
+    today = datetime.date(datetime(year=year, month=month, day=day))
+    week = week_list[today.isoweekday() % 7]
+    # 获取在一起的日子的日期格式
+    love_year = int(config["love_date"].split("-")[0])
+    love_month = int(config["love_date"].split("-")[1])
+    love_day = int(config["love_date"].split("-")[2])
+    love_date = date(love_year, love_month, love_day)
+    # 获取在一起的日期差
+    love_days = str(today.__sub__(love_date)).split(" ")[0]
+    # 获取所有生日数据
+    birthdays = {}
+    for k, v in config.items():
+        if k[0:5] == "birth":
+            birthdays[k] = v
+    # 新增：今日最高/最低温（取不到则为空串，模板里显示空白）
+    low_temp, high_temp = get_today_range(weather.get("location_id", ""))
+    data = {
+        "touser": to_user,
+        "template_id": config["template_id"],
         "url": "http://weixin.qq.com/download",
         "topcolor": "#FF0000",
-        "data": data,
+        "data": {
+            "date": {
+                "value": "{} {}".format(today, week),
+                "color": get_color()
+            },
+            "region": {
+                "value": region_name,
+                "color": get_color()
+            },
+            "weather": {
+                "value": weather["weather"],
+                "color": get_color()
+            },
+            "temp": {
+                "value": weather["temp"],
+                "color": get_color()
+            },
+            "wind_dir": {
+                "value": weather["wind_dir"],
+                "color": get_color()
+            },
+            "love_day": {
+                "value": love_days,
+                "color": get_color()
+            },
+            "note_en": {
+                "value": note_en,
+                "color": get_color()
+            },
+            "note_ch": {
+                "value": note_ch,
+                "color": get_color()
+            },
+            # ===== 以下字段为新增，老模板不写这些占位符就自动忽略，完全不影响现有推送 =====
+            "greeting": {
+                "value": random.choice(GREETINGS),
+                "color": get_color()
+            },
+            "lunar": {
+                "value": lunar_text(today) or "-",
+                "color": get_color()
+            },
+            "low_temp": {
+                "value": low_temp or "-",
+                "color": get_color()
+            },
+            "high_temp": {
+                "value": high_temp or "-",
+                "color": get_color()
+            },
+            "humidity": {
+                "value": weather.get("humidity", "-"),
+                "color": get_color()
+            },
+            "wind_power": {
+                "value": weather.get("wind_power", "-"),
+                "color": get_color()
+            },
+            "dress": {
+                "value": dress_advice(low_temp, high_temp) or "-",
+                "color": get_color()
+            }
+            # ===== 新增字段结束 =====
+        }
     }
-    try:
-        resp = requests.post(
-            "https://api.weixin.qq.com/cgi-bin/message/template/send",
-            params={"access_token": token},
-            json=payload,
-            timeout=15,
-        ).json()
-    except Exception as e:
-        print("[ERROR] 推送请求异常({}):".format(name), e)
-        return False
-    errcode = resp.get("errcode")
-    if errcode == 0:
-        print("[OK] 已推送给 {}（{}）".format(name, weather.get("region", "-")))
-        return True
-    tips = {
-        40003: "openid 无效（检查是否为该测试号关注者的 openid）",
-        40037: "template_id 无效",
-        43004: "该用户未关注测试号",
-    }
-    print("[ERROR] 推送失败({}): {} {}".format(name, errcode, tips.get(errcode, resp)))
-    return False
-
-
-def main():
-    cfg = load_config()
-    app_id = os.environ.get("WECHAT_APP_ID") or cfg.get("app_id", "")
-    app_secret = os.environ.get("WECHAT_APP_SECRET") or cfg.get("app_secret", "")
-    weather_key = os.environ.get("QWEATHER_KEY") or cfg.get("weather_key", "")
-    if not app_id or not app_secret:
-        print("[ERROR] 缺少 app_id / app_secret（环境变量 WECHAT_APP_ID / WECHAT_APP_SECRET 或 config.json）")
-        sys.exit(1)
-    if not cfg.get("template_id"):
-        print("[ERROR] 缺少 template_id，请在测试号后台创建模板消息后填入")
-        sys.exit(1)
-
-    provider = cfg.get("weather_provider", "amap")
-    amap_key = os.environ.get("AMAP_KEY") or cfg.get("amap_key", "")
-    token = get_access_token(app_id, app_secret)
-    today = date.today()
-    weather_cache = {}
-    ok = fail = 0
-    for user in cfg["users"]:
-        city = user.get("city") or cfg.get("region") or "北京"
-        if city not in weather_cache:
-            if provider == "qweather":
-                w = get_weather_qweather(city, weather_key, cfg.get("weather_api_host", ""))
-            elif provider == "open-meteo":
-                w = get_weather_open_meteo(city)
-            else:
-                w = get_weather_amap(city, amap_key)
-            weather_cache[city] = w
-        w = weather_cache[city]
-        if w is None:
-            fail += 1
-            continue
-        if send_message(cfg, user, token, today, w):
-            ok += 1
+    for key, value in birthdays.items():
+        # 获取距离下次生日的时间
+        birth_day = get_birthday(value["birthday"], year, today)
+        if birth_day == 0:
+            birthday_data = "今天{}生日哦，祝{}生日快乐！".format(value["name"], value["name"])
         else:
-            fail += 1
-    print("[DONE] 成功 {} 人，失败 {} 人，共 {} 人".format(ok, fail, len(cfg["users"])))
-    if fail:
-        sys.exit(1)
+            birthday_data = "距离{}的生日还有{}天".format(value["name"], birth_day)
+        # 将生日数据插入data
+        data["data"][key] = {"value": birthday_data, "color": get_color()}
+    headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                      'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.0.0 Safari/537.36'
+    }
+    response = post(url, headers=headers, json=data).json()
+    if response["errcode"] == 40037:
+        print("推送消息失败，请检查模板id是否正确")
+    elif response["errcode"] == 40036:
+        print("推送消息失败，请检查模板id是否为空")
+    elif response["errcode"] == 40003:
+        print("推送消息失败，请检查微信号是否正确")
+    elif response["errcode"] == 0:
+        print("推送消息成功")
+    else:
+        print(response)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        with open("config.txt", encoding="utf-8") as f:
+            config = eval(f.read())
+    except FileNotFoundError:
+        print("推送消息失败，请检查config.txt文件是否与程序位于同一路径")
+        os.system("pause")
+        sys.exit(1)
+    except SyntaxError:
+        print("推送消息失败，请检查配置文件格式是否正确")
+        os.system("pause")
+        sys.exit(1)
+
+    # 获取accessToken
+    accessToken = get_access_token()
+    # 接收的用户
+    users = config["user"]
+    # 传入地区获取天气信息（改为返回字典，包含湿度/风力等新增字段）
+    region = config["region"]
+    weather = get_weather(region)
+    note_ch = config["note_ch"]
+    note_en = config["note_en"]
+    if note_ch == "" and note_en == "":
+        # 获取词霸每日金句，接口挂了就用本地鼓励语池兜底，不再导致整个程序崩掉
+        try:
+            note_ch, note_en = get_ciba()
+        except Exception:
+            note_ch = random.choice(ENCOURAGEMENTS)
+            note_en = ""
+    # 公众号推送消息
+    for user in users:
+        send_message(user, accessToken, region, weather, note_ch, note_en)
+    os.system("pause")
